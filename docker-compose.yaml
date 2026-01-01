@@ -1,0 +1,111 @@
+version: "3.7"
+
+services:
+  kafka:
+    image: bitnami/kafka:latest
+    container_name: kafka
+    ports:
+      # Port untuk koneksi dari luar (host machine, misal: Python subscriber)
+      - "9092:9092"
+    environment:
+      # --- Konfigurasi KRaft (Bitnami) ---
+      KAFKA_CLUSTER_ID: "zmVrMQObThqkGEIfK9dCxg" # ID Anda
+      KAFKA_CFG_NODE_ID: 1
+      KAFKA_CFG_PROCESS_ROLES: "broker,controller"
+      KAFKA_CFG_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
+      KAFKA_CFG_CONTROLLER_QUORUM_VOTERS: "1@kafka:9093"
+
+      # --- Konfigurasi Network (PENTING) ---
+      KAFKA_CFG_LISTENERS: "INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093"
+      # 'INTERNAL' untuk kontainer di network yang sama (nginx, go-producer)
+      # 'EXTERNAL' untuk host machine (python subscriber)
+      KAFKA_CFG_ADVERTISED_LISTENERS: "INTERNAL://kafka:29092,EXTERNAL://localhost:9092"
+      KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP: "INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT"
+      KAFKA_CFG_INTER_BROKER_LISTENER_NAME: "INTERNAL"
+
+      # --- Konfigurasi Lainnya ---
+      KAFKA_CFG_LOG_DIRS: "/bitnami/kafka/data"
+      KAFKA_CFG_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD", "bash", "-c", "echo > /dev/tcp/localhost/9092"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - kafka_data:/bitnami/kafka
+    networks:
+      - monitor-net # Bergabung ke network kustom
+
+  nginx:
+    image: nginx:latest
+    container_name: nginx
+    ports:
+      - "80:80" # Buka port 80 agar kita bisa mengirim trafik ke sana
+    networks:
+      - monitor-net # Bergabung ke network kustom
+
+  # python-ml:
+  #   container_name: python-ml
+  #   build:
+  #     context: ./python-ml
+  #     dockerfile: Dockerfile
+  #   depends_on:
+  #     kafka:
+  #       condition: service_healthy
+  #   networks:
+  #     - monitor-net
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.12.0
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+      - xpack.security.enabled=false
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    networks:
+      - monitor-net
+
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.12.0
+    container_name: kibana
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+    ports:
+      - "5601:5601"
+    depends_on:
+      - elasticsearch
+    networks:
+      - monitor-net
+
+  go-producer:
+    container_name: go-producer
+    # Build dari Dockerfile di dalam folder 'golang'
+    build:
+      context: ./golang
+      dockerfile: Dockerfile
+    # ------------------------
+    depends_on:
+      kafka:
+        condition: service_healthy
+      nginx:
+        condition: service_started
+
+    # --- KUNCI AJAIB UNTUK SNIFFING ---
+    # 1. Berbagi network stack dengan 'nginx'
+    network_mode: "service:nginx"
+
+    # 2. Memberi izin untuk sniffing
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+
+volumes:
+  kafka_data:
+    driver: local
+
+networks:
+  monitor-net:
+    driver: bridge
